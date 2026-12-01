@@ -31,22 +31,36 @@ if (Test-Path (Join-Path $ToolDir ".git")) {
 
 $UpdaterScript = Join-Path $ToolDir "dist\updater.mjs"
 $NodeExe = (Get-Command node).Source
-$WrapperCmd = "powershell.exe"
-$WrapperArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"& '$NodeExe' '$UpdaterScript' --quiet`""
+$VbsLauncher = Join-Path $ToolDir "run-hidden.vbs"
 
+# VBScript launcher runs node completely hidden without flashing a console window
+$vbsBody = @"
+Set sh = CreateObject("WScript.Shell")
+sh.Run """$NodeExe"" ""$UpdaterScript"" --quiet", 0, False
+"@
+Set-Content -Path $VbsLauncher -Value $vbsBody -Encoding ASCII
+
+$registered = $false
 try {
-  $action = New-ScheduledTaskAction -Execute $WrapperCmd -Argument $WrapperArgs
+  $action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "//B `"$VbsLauncher`""
   $triggers = @(
-    New-ScheduledTaskTrigger -AtLogOn
+    New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 4)
   )
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings -Description "Автообновление плагинов, хуков и MCP App организации Kockers Development по релизам GitHub" -Force | Out-Null
+  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings -Description "Автообновление плагинов, хуков и MCP App организации Kockers Development по релизам GitHub" -Force -ErrorAction Stop | Out-Null
+  $registered = $true
   Write-Host "Задача автообновления зарегистрирована: $TaskName (при входе в Windows и каждые 4 часа)."
 } catch {
-  Write-Warning "Не удалось создать задачу через Register-ScheduledTask ($($_.Exception.Message)). Пробую schtasks..."
-  schtasks /Create /TN $TaskName /TR "`"$NodeExe`" `"$UpdaterScript`" --quiet" /SC HOURLY /MO 4 /F | Out-Null
-  Write-Host "Задача автообновления зарегистрирована через schtasks: $TaskName (каждые 4 часа)."
+  # Fallback for non-admin sessions via schtasks (no spaces in wscript path)
+  $trCmd = "wscript.exe //B `"$VbsLauncher`""
+  $p = Start-Process -FilePath "schtasks.exe" -ArgumentList @("/Create", "/TN", $TaskName, "/TR", $trCmd, "/SC", "HOURLY", "/MO", "4", "/F") -NoNewWindow -Wait -PassThru
+  if ($p.ExitCode -eq 0) {
+    $registered = $true
+    Write-Host "Задача автообновления зарегистрирована: $TaskName (каждые 4 часа)."
+  } else {
+    Write-Warning "Не удалось зарегистрировать задачу в Планировщике заданий (код $($p.ExitCode)). Запускай обновление вручную: node `"$UpdaterScript`""
+  }
 }
 
 Write-Host "Запускаю синхронизацию всех плагинов kockers-development..."

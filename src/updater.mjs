@@ -227,13 +227,30 @@ export function installOrUpdatePluginRepo({ org, name, target, pluginsRoot, agen
       runGit(["-C", pluginDir, "reset", "--hard", `origin/${target.ref}`]);
     }
   } else {
+    let removed = true;
     if (fs.existsSync(pluginDir)) {
-      fs.rmSync(pluginDir, { recursive: true, force: true });
+      try {
+        fs.rmSync(pluginDir, { recursive: true, force: true });
+      } catch {
+        // Directory is in use (e.g. running MCP server on Windows) — convert in place
+        removed = false;
+      }
     }
-    if (target.kind === "release") {
-      runGit(["clone", "--depth", "1", "--branch", target.ref, repoUrl, pluginDir]);
+    if (removed) {
+      if (target.kind === "release") {
+        runGit(["clone", "--depth", "1", "--branch", target.ref, repoUrl, pluginDir]);
+      } else {
+        runGit(["clone", "--depth", "1", repoUrl, pluginDir]);
+      }
     } else {
-      runGit(["clone", "--depth", "1", repoUrl, pluginDir]);
+      runGit(["-C", pluginDir, "init"]);
+      try {
+        runGit(["-C", pluginDir, "remote", "add", "origin", repoUrl]);
+      } catch {
+        runGit(["-C", pluginDir, "remote", "set-url", "origin", repoUrl]);
+      }
+      runGit(["-C", pluginDir, "fetch", "--depth", "1", "--tags", "--force", "origin", target.ref]);
+      runGit(["-C", pluginDir, "checkout", "--force", "FETCH_HEAD"]);
     }
   }
 
