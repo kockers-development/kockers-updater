@@ -6,10 +6,11 @@ import { execFileSync } from "node:child_process";
 export const DEFAULT_ORG = "kockers-development";
 export const SELF_REPO = "kockers-updater";
 export const FALLBACK_PLUGINS = [
-  "session-map",
-  "material-guard",
+  "codebase-memory-guard",
   "context-guard",
+  "material-guard",
   "ru-text-guard",
+  "session-map",
 ];
 
 const REPO_NAME_RE = /^[a-zA-Z0-9._-]+$/;
@@ -64,7 +65,35 @@ export function appendLog(logFile, message) {
   }
 }
 
-export async function fetchJsonWithRetry(url, { retries = 3, timeoutMs = 12_000, fetchImpl = fetch } = {}) {
+let cachedGhToken;
+
+export function resolveGitHubToken({ env = process.env, execFileImpl = execFileSync, useCache = true } = {}) {
+  const fromEnv = (env.GITHUB_TOKEN || env.GH_TOKEN || "").trim();
+  if (fromEnv) return fromEnv;
+  if (useCache && cachedGhToken !== undefined) return cachedGhToken;
+
+  let token = null;
+  try {
+    const out = execFileImpl("gh", ["auth", "token"], {
+      encoding: "utf8",
+      timeout: 3_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const trimmed = String(out || "").trim();
+    if (trimmed) token = trimmed;
+  } catch {
+    // gh CLI is optional — ignore if missing or unauthenticated
+  }
+
+  if (useCache) cachedGhToken = token;
+  return token;
+}
+
+export async function fetchJsonWithRetry(
+  url,
+  { retries = 3, timeoutMs = 12_000, fetchImpl = fetch, token = undefined } = {},
+) {
+  let activeToken = token !== undefined ? token : resolveGitHubToken();
   let lastErr;
   for (let attempt = 1; attempt <= retries; attempt += 1) {
     const controller = new AbortController();
@@ -74,22 +103,42 @@ export async function fetchJsonWithRetry(url, { retries = 3, timeoutMs = 12_000,
         Accept: "application/vnd.github+json",
         "User-Agent": "kockers-updater/1.0",
       };
-      if (process.env.GITHUB_TOKEN) {
-        headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+      if (activeToken) {
+        headers.Authorization = `Bearer ${activeToken}`;
       }
       const res = await fetchImpl(url, { headers, signal: controller.signal });
+      if (res.status === 401 && activeToken) {
+        // Stale or revoked token — retry once without Authorization
+        activeToken = null;
+        continue;
+      }
       if (res.status === 404) {
         return { status: 404, data: null };
       }
+      if (res.status === 403 || res.status === 429) {
+        const remaining = res.headers?.get?.("x-ratelimit-remaining");
+        const isRateLimit = res.status === 429 || remaining === "0";
+        const err = new Error(
+          isRateLimit
+            ? `HTTP ${res.status} (превышен лимит GitHub API): ${url}`
+            : `HTTP ${res.status} for ${url}`,
+        );
+        err.status = res.status;
+        err.isRateLimit = isRateLimit;
+        throw err;
+      }
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status} for ${url}`);
+        const err = new Error(`HTTP ${res.status} for ${url}`);
+        err.status = res.status;
+        throw err;
       }
       return { status: res.status, data: await res.json() };
     } catch (err) {
       lastErr = err;
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, attempt * 1200));
+      if (err?.isRateLimit || attempt >= retries) {
+        break;
       }
+      await new Promise((r) => setTimeout(r, attempt * 1200));
     } finally {
       clearTimeout(timer);
     }
@@ -120,25 +169,121 @@ export async function discoverOrgPlugins(org = DEFAULT_ORG, opts = {}) {
   return filterPluginRepos(data);
 }
 
-export async function fetchLatestTarget(org, repoName, defaultBranch = "main", opts = {}) {
+export async function fetchLatestReleaseViaRedirect(
+  org,
+  repoName,
+  { timeoutMs = 12_000, fetchImpl = fetch } = {},
+) {
   validateRepoName(repoName);
-  const relUrl = `https://api.github.com/repos/${org}/${repoName}/releases/latest`;
-  const rel = await fetchJsonWithRetry(relUrl, opts);
-  if (rel.status === 200 && rel.data && rel.data.tag_name) {
-    return {
-      kind: "release",
-      ref: String(rel.data.tag_name),
-      version: String(rel.data.tag_name),
-    };
+  const url = `https://github.com/${org}/${repoName}/releases/latest`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      redirect: "manual",
+      headers: { "User-Agent": "kockers-updater/1.0" },
+      signal: controller.signal,
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers?.get?.("location") || "";
+      const match = location.match(/\/releases\/tag\/([^/?#]+)/);
+      if (match && match[1]) {
+        const tag = decodeURIComponent(match[1]);
+        return { kind: "release", ref: tag, version: tag };
+      }
+      if (/\/releases\/?($|[?#])/.test(location)) {
+        return null;
+      }
+    }
+    if (res.status === 404) {
+      return null;
+    }
+    throw new Error(`HTTP ${res.status} for ${url}`);
+  } finally {
+    clearTimeout(timer);
   }
-  const commitUrl = `https://api.github.com/repos/${org}/${repoName}/commits/${defaultBranch}`;
-  const commit = await fetchJsonWithRetry(commitUrl, opts);
-  const sha = commit.data && commit.data.sha ? String(commit.data.sha).slice(0, 12) : defaultBranch;
+}
+
+export function fetchBranchHeadViaGit(org, repoName, defaultBranch = "main", { runGitImpl = runGit } = {}) {
+  validateRepoName(repoName);
+  const repoUrl = `https://github.com/${org}/${repoName}.git`;
+  const out = runGitImpl(["ls-remote", "--heads", repoUrl, `refs/heads/${defaultBranch}`]);
+  const line = String(out || "")
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .find(Boolean);
+  if (!line) return null;
+  const sha = line.split(/\s+/)[0];
+  if (!sha || !/^[0-9a-f]{7,40}$/i.test(sha)) return null;
   return {
     kind: "branch",
     ref: defaultBranch,
-    version: `${defaultBranch}@${sha}`,
+    version: `${defaultBranch}@${sha.slice(0, 12)}`,
   };
+}
+
+export async function fetchLatestTarget(org, repoName, defaultBranch = "main", opts = {}) {
+  validateRepoName(repoName);
+
+  if (opts.trackBranch) {
+    try {
+      const viaGit = fetchBranchHeadViaGit(org, repoName, defaultBranch, opts);
+      if (viaGit) return viaGit;
+    } catch {
+      // Fallback to REST API commits endpoint below
+    }
+    const commitUrl = `https://api.github.com/repos/${org}/${repoName}/commits/${defaultBranch}`;
+    const commit = await fetchJsonWithRetry(commitUrl, opts);
+    const sha = commit.data && commit.data.sha ? String(commit.data.sha).slice(0, 12) : defaultBranch;
+    return {
+      kind: "branch",
+      ref: defaultBranch,
+      version: `${defaultBranch}@${sha}`,
+    };
+  }
+
+  // Prefer rate-limit-free GitHub web redirect + git ls-remote over REST API
+  let redirectError = null;
+  try {
+    const viaRedirect = await fetchLatestReleaseViaRedirect(org, repoName, opts);
+    if (viaRedirect) return viaRedirect;
+    const viaGit = fetchBranchHeadViaGit(org, repoName, defaultBranch, opts);
+    if (viaGit) return viaGit;
+  } catch (err) {
+    redirectError = err;
+  }
+
+  // Fallback to GitHub REST API (supports GITHUB_TOKEN / GH_TOKEN / gh auth token)
+  try {
+    const relUrl = `https://api.github.com/repos/${org}/${repoName}/releases/latest`;
+    const rel = await fetchJsonWithRetry(relUrl, opts);
+    if (rel.status === 200 && rel.data && rel.data.tag_name) {
+      return {
+        kind: "release",
+        ref: String(rel.data.tag_name),
+        version: String(rel.data.tag_name),
+      };
+    }
+    const commitUrl = `https://api.github.com/repos/${org}/${repoName}/commits/${defaultBranch}`;
+    const commit = await fetchJsonWithRetry(commitUrl, opts);
+    const sha = commit.data && commit.data.sha ? String(commit.data.sha).slice(0, 12) : defaultBranch;
+    return {
+      kind: "branch",
+      ref: defaultBranch,
+      version: `${defaultBranch}@${sha}`,
+    };
+  } catch (apiErr) {
+    // Last resort: resolve branch HEAD via git ls-remote if redirect also failed
+    if (redirectError) {
+      try {
+        const viaGit = fetchBranchHeadViaGit(org, repoName, defaultBranch, opts);
+        if (viaGit) return viaGit;
+      } catch {
+        // Ignore git fallback error and surface API error below
+      }
+    }
+    throw apiErr;
+  }
 }
 
 export function needsUpdate({ installedVersion, latestVersion, pluginDirExists, hasGitDir, force }) {
@@ -219,12 +364,12 @@ export function installOrUpdatePluginRepo({ org, name, target, pluginsRoot, agen
   const repoUrl = `https://github.com/${org}/${name}.git`;
 
   if (fs.existsSync(gitDir)) {
-    runGit(["-C", pluginDir, "fetch", "--tags", "--force", "origin"]);
     if (target.kind === "release") {
+      runGit(["-C", pluginDir, "fetch", "--depth", "1", "--tags", "--force", "origin", `refs/tags/${target.ref}:refs/tags/${target.ref}`]);
       runGit(["-C", pluginDir, "checkout", "--force", `tags/${target.ref}`]);
     } else {
-      runGit(["-C", pluginDir, "checkout", "--force", target.ref]);
-      runGit(["-C", pluginDir, "reset", "--hard", `origin/${target.ref}`]);
+      runGit(["-C", pluginDir, "fetch", "--depth", "1", "--force", "origin", `+refs/heads/${target.ref}:refs/remotes/origin/${target.ref}`]);
+      runGit(["-C", pluginDir, "checkout", "--force", "-B", target.ref, `origin/${target.ref}`]);
     }
   } else {
     let removed = true;
@@ -263,6 +408,7 @@ export function parseCliArgs(argv) {
     force: false,
     dryRun: false,
     quiet: false,
+    trackBranch: false,
     org: DEFAULT_ORG,
     plugins: null,
   };
@@ -271,6 +417,7 @@ export function parseCliArgs(argv) {
     if (a === "--force" || a === "-f") opts.force = true;
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--quiet" || a === "-q") opts.quiet = true;
+    else if (a === "--main" || a === "--branch") opts.trackBranch = true;
     else if (a === "--org" && argv[i + 1]) opts.org = argv[++i];
     else if (a === "--plugins" && argv[i + 1]) {
       opts.plugins = argv[++i]
@@ -289,9 +436,14 @@ export async function runUpdate(rawOpts = {}) {
   const force = Boolean(rawOpts.force);
   const dryRun = Boolean(rawOpts.dryRun);
   const quiet = Boolean(rawOpts.quiet);
+  const trackBranch = Boolean(rawOpts.trackBranch || config.trackBranch);
   const state = loadJsonFile(paths.stateFile, { plugins: {} });
   if (!state.plugins || typeof state.plugins !== "object") {
     state.plugins = {};
+  }
+
+  if (!state.discoveredRepos || typeof state.discoveredRepos !== "object") {
+    state.discoveredRepos = {};
   }
 
   const log = (msg) => {
@@ -306,12 +458,25 @@ export async function runUpdate(rawOpts = {}) {
   } else {
     try {
       repoList = await discoverOrgPlugins(org);
-      if (repoList.length === 0) {
+      if (repoList.length > 0) {
+        state.discoveredRepos[org] = repoList;
+      } else {
         repoList = FALLBACK_PLUGINS.map((name) => ({ name, defaultBranch: "main" }));
       }
     } catch (err) {
-      log(`Предупреждение: не удалось получить список репозиториев ${org} (${err.message}), использую резервный список.`);
-      repoList = FALLBACK_PLUGINS.map((name) => ({ name, defaultBranch: "main" }));
+      const cached = Array.isArray(state.discoveredRepos[org])
+        ? state.discoveredRepos[org].filter((r) => r && typeof r.name === "string")
+        : [];
+      if (cached.length > 0) {
+        log(`Предупреждение: не удалось получить список репозиториев ${org} (${err.message}), использую сохранённый список.`);
+        repoList = cached.map((r) => ({
+          name: validateRepoName(r.name),
+          defaultBranch: r.defaultBranch || "main",
+        }));
+      } else {
+        log(`Предупреждение: не удалось получить список репозиториев ${org} (${err.message}), использую резервный список.`);
+        repoList = FALLBACK_PLUGINS.map((name) => ({ name, defaultBranch: "main" }));
+      }
     }
   }
 
@@ -319,7 +484,7 @@ export async function runUpdate(rawOpts = {}) {
 
   for (const repo of repoList) {
     try {
-      const target = await fetchLatestTarget(org, repo.name, repo.defaultBranch);
+      const target = await fetchLatestTarget(org, repo.name, repo.defaultBranch, { trackBranch });
       const pluginDir = path.join(paths.pluginsRoot, repo.name);
       const installedVersion = state.plugins[repo.name]?.version || null;
       const shouldUpdate = needsUpdate({

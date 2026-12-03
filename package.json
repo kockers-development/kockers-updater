@@ -1,6 +1,6 @@
 {
   "name": "@kockers-development/kockers-updater",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Автообновление всех плагинов, хуков и MCP App организации Kockers Development по релизам GitHub",
   "private": true,
   "type": "module",
