@@ -16,7 +16,7 @@
 
 ## Что умеет
 
-- **Автообнаружение плагинов организации** — запрашивает публичные репозитории `kockers-development` с тегами `plugin` / `hook` / `mcp` (`session-map`, `material-guard`, `context-guard`, `ru-text-guard` и все будущие плагины).
+- **Автообнаружение плагинов организации** — запрашивает публичные репозитории `kockers-development` с тегами `plugin` / `hook` / `mcp` (`kockers-craft`, `codebase-memory-guard`, `material-guard`, `context-guard`, `ru-text-guard` и все будущие плагины).
 - **Обновление строго по релизам (`releases/latest`)** — скачивает и переключает плагин только при выходе нового тега релиза (например, `v1.0.0` → `v1.1.0`), а при отсутствии релизов отслеживает последний коммит ветки `main`.
 - **Кросс-агентная синхронизация** — устанавливает плагины в `~/.gemini/config/plugins/<name>`, автоматически зеркалирует их скиллы в `~/.agents/skills/` и утилиты `ru-text-guard` в `~/.agents/tools/ru-text/`.
 - **Фоновый запуск по расписанию** — на Windows создаёт задачу `KockersPluginsAutoUpdate` в Планировщике заданий (при входе в систему и каждые 4 часа, в скрытом окне), на macOS и Linux добавляет cron-задачу раз в 4 часа.
@@ -56,7 +56,7 @@ node ~/.gemini/tools/kockers-updater/dist/updater.mjs --force
 node ~/.gemini/tools/kockers-updater/dist/updater.mjs --dry-run
 
 # Обновить только выбранные плагины
-node ~/.gemini/tools/kockers-updater/dist/updater.mjs --plugins session-map,material-guard
+node ~/.gemini/tools/kockers-updater/dist/updater.mjs --plugins kockers-craft,material-guard
 ```
 
 ## Настройка списка плагинов
@@ -66,7 +66,7 @@ node ~/.gemini/tools/kockers-updater/dist/updater.mjs --plugins session-map,mate
 ```json
 {
   "org": "kockers-development",
-  "plugins": ["session-map", "material-guard", "context-guard", "ru-text-guard"]
+  "plugins": ["kockers-craft", "codebase-memory-guard", "material-guard", "context-guard", "ru-text-guard"]
 }
 ```
 

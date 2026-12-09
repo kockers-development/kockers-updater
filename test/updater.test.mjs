@@ -21,19 +21,19 @@ describe("kockers-updater core", () => {
     const repos = [
       { name: ".github", private: false, archived: false, topics: [] },
       { name: "kockers-updater", private: false, archived: false, topics: ["cli", "antigravity"] },
-      { name: "session-map", private: false, archived: false, topics: ["plugin", "mcp", "antigravity"], default_branch: "main" },
+      { name: "kockers-craft", private: false, archived: false, topics: ["plugin", "mcp", "antigravity"], default_branch: "main" },
       { name: "material-guard", private: false, archived: false, topics: ["plugin", "hook", "rules"], default_branch: "main" },
       { name: "secret-plugin", private: true, archived: false, topics: ["plugin"] },
       { name: "old-plugin", private: false, archived: true, topics: ["plugin"] },
     ];
     assert.deepEqual(filterPluginRepos(repos), [
+      { name: "kockers-craft", defaultBranch: "main" },
       { name: "material-guard", defaultBranch: "main" },
-      { name: "session-map", defaultBranch: "main" },
     ]);
   });
 
   it("validates repository names against path traversal", () => {
-    assert.equal(validateRepoName("session-map"), "session-map");
+    assert.equal(validateRepoName("kockers-craft"), "kockers-craft");
     assert.throws(() => validateRepoName("../evil"));
     assert.throws(() => validateRepoName("a/b"));
     assert.throws(() => validateRepoName(""));
@@ -63,13 +63,13 @@ describe("kockers-updater core", () => {
   });
 
   it("parses CLI arguments cleanly", () => {
-    const opts = parseCliArgs(["--force", "--dry-run", "--quiet", "--main", "--org", "my-org", "--plugins", "session-map, material-guard"]);
+    const opts = parseCliArgs(["--force", "--dry-run", "--quiet", "--main", "--org", "my-org", "--plugins", "kockers-craft, material-guard"]);
     assert.equal(opts.force, true);
     assert.equal(opts.dryRun, true);
     assert.equal(opts.quiet, true);
     assert.equal(opts.trackBranch, true);
     assert.equal(opts.org, "my-org");
-    assert.deepEqual(opts.plugins, ["session-map", "material-guard"]);
+    assert.deepEqual(opts.plugins, ["kockers-craft", "material-guard"]);
   });
 
   it("mirrors skills and ru-text-guard tools into companion directories", () => {
@@ -153,7 +153,7 @@ describe("kockers-updater core", () => {
         if (headers.Authorization) {
           return { ok: false, status: 401, headers: new Headers() };
         }
-        return { ok: true, status: 200, headers: new Headers(), json: async () => [{ name: "session-map" }] };
+        return { ok: true, status: 200, headers: new Headers(), json: async () => [{ name: "kockers-craft" }] };
       },
     });
     assert.equal(res.status, 200);
@@ -161,21 +161,21 @@ describe("kockers-updater core", () => {
   });
 
   it("resolves latest release via web redirect without hitting GitHub REST API", async () => {
-    const rel = await fetchLatestReleaseViaRedirect("kockers-development", "session-map", {
+    const rel = await fetchLatestReleaseViaRedirect("kockers-development", "kockers-craft", {
       fetchImpl: async () => ({
         status: 302,
         headers: new Headers({
-          location: "https://github.com/kockers-development/session-map/releases/tag/v1.2.3",
+          location: "https://github.com/kockers-development/kockers-craft/releases/tag/v1.2.3",
         }),
       }),
     });
     assert.deepEqual(rel, { kind: "release", ref: "v1.2.3", version: "v1.2.3" });
 
-    const noRel = await fetchLatestReleaseViaRedirect("kockers-development", "session-map", {
+    const noRel = await fetchLatestReleaseViaRedirect("kockers-development", "kockers-craft", {
       fetchImpl: async () => ({
         status: 302,
         headers: new Headers({
-          location: "https://github.com/kockers-development/session-map/releases",
+          location: "https://github.com/kockers-development/kockers-craft/releases",
         }),
       }),
     });
@@ -183,12 +183,12 @@ describe("kockers-updater core", () => {
   });
 
   it("resolves branch HEAD via git ls-remote when repository has no releases", async () => {
-    const head = fetchBranchHeadViaGit("kockers-development", "session-map", "main", {
+    const head = fetchBranchHeadViaGit("kockers-development", "kockers-craft", "main", {
       runGitImpl: () => "c55926b21e50fc6ef2cd230cad15fdb0f6b8e846\trefs/heads/main\n",
     });
     assert.deepEqual(head, { kind: "branch", ref: "main", version: "main@c55926b21e50" });
 
-    const target = await fetchLatestTarget("kockers-development", "session-map", "main", {
+    const target = await fetchLatestTarget("kockers-development", "kockers-craft", "main", {
       fetchImpl: async (url) => {
         if (url.startsWith("https://api.github.com/")) {
           throw new Error("Should not call api.github.com when redirect/git succeeds");
@@ -196,7 +196,7 @@ describe("kockers-updater core", () => {
         return {
           status: 302,
           headers: new Headers({
-            location: "https://github.com/kockers-development/session-map/releases",
+            location: "https://github.com/kockers-development/kockers-craft/releases",
           }),
         };
       },

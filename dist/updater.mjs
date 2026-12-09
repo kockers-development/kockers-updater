@@ -8,9 +8,9 @@ export const SELF_REPO = "kockers-updater";
 export const FALLBACK_PLUGINS = [
   "codebase-memory-guard",
   "context-guard",
+  "kockers-craft",
   "material-guard",
   "ru-text-guard",
-  "session-map",
 ];
 
 const REPO_NAME_RE = /^[a-zA-Z0-9._-]+$/;
