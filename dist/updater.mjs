@@ -9,7 +9,6 @@ export const FALLBACK_PLUGINS = [
   "codebase-memory-guard",
   "context-guard",
   "kockers-craft",
-  "material-guard",
   "ru-text-guard",
 ];
 
